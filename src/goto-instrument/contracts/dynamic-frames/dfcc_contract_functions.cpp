@@ -8,8 +8,14 @@ Date: August 2022
 \*******************************************************************/
 #include "dfcc_contract_functions.h"
 
+#include <util/c_types.h>
 #include <util/mathematical_expr.h>
 #include <util/symbol.h>
+
+#include <goto-programs/goto_function.h>
+#include <goto-programs/goto_model.h>
+
+#include <goto-instrument/contracts/loop_contract_config.h>
 
 #include "dfcc_contract_clauses_codegen.h"
 #include "dfcc_instrument.h"
@@ -149,7 +155,7 @@ void dfcc_contract_functionst::gen_spec_assigns_function()
     spec_function_symbol.mode, targets, body);
   body.add(goto_programt::make_end_function(spec_function_symbol.location));
 
-  goto_model.goto_functions.update();
+  goto_model.goto_functions.update(body);
 }
 
 void dfcc_contract_functionst::gen_spec_frees_function()
@@ -203,5 +209,5 @@ void dfcc_contract_functionst::gen_spec_frees_function()
     spec_function_symbol.mode, targets, body);
   body.add(goto_programt::make_end_function(spec_function_symbol.location));
 
-  goto_model.goto_functions.update();
+  goto_model.goto_functions.update(body);
 }

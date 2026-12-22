@@ -9,9 +9,13 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include "dfcc.h"
 
 #include <util/config.h>
+#include <util/invariant.h>
 #include <util/prefix.h>
 #include <util/string_utils.h>
+#include <util/symbol_table_base.h>
 
+#include <goto-programs/goto_model.h>
+#include <goto-programs/initialize_function.h>
 #include <goto-programs/remove_skip.h>
 #include <goto-programs/remove_unused_functions.h>
 
@@ -25,6 +29,8 @@ Author: Remi Delmas, delmarsd@amazon.com
 
 #include "dfcc_lift_memory_predicates.h"
 #include "dfcc_utils.h"
+
+#include <algorithm>
 
 invalid_function_contract_pair_exceptiont::
   invalid_function_contract_pair_exceptiont(
@@ -163,8 +169,7 @@ dfcct::dfcct(
       library,
       instrument,
       spec_functions,
-      contract_handler),
-    max_assigns_clause_size(0)
+      contract_handler)
 {
   transform_goto_model();
 }
@@ -233,6 +238,69 @@ void dfcct::check_transform_goto_model_preconditions()
   }
 }
 
+/// Adds to \p dest the functions (other than contracts) of \p symbol_table
+/// that \p irep refers to.
+static void find_referenced_functions(
+  const irept &irep,
+  const symbol_table_baset &symbol_table,
+  std::set<irep_idt> &dest)
+{
+  if(irep.id() == ID_symbol)
+  {
+    const irep_idt &identifier = irep.get(ID_identifier);
+    const symbolt *symbol = symbol_table.lookup(identifier);
+    if(
+      symbol != nullptr && symbol->type.id() == ID_code && !symbol->is_macro &&
+      !has_prefix(id2string(identifier), "contract::"))
+    {
+      dest.insert(identifier);
+    }
+  }
+
+  for(const auto &sub : irep.get_sub())
+    find_referenced_functions(sub, symbol_table, dest);
+  for(const auto &named_sub : irep.get_named_sub())
+    find_referenced_functions(named_sub.second, symbol_table, dest);
+}
+
+/// Adds to \p dest the functions that the clauses of function contracts
+/// (the `contract::` symbols of \p goto_model) refer to, for example a
+/// predicate `ptr_ok(x)` in a requires clause, and the functions that these
+/// call in turn.
+///
+/// DFCC evaluates requires and ensures clauses against a write set, and passes
+/// that write set to the functions that these clauses call. Instrumenting
+/// these functions makes them check their assignments against that write set,
+/// so that side effects are reported: requires and ensures clauses must not
+/// assign to a global variable, for example.
+///
+/// All contracts of the symbol table are scanned, also those that are neither
+/// checked nor replaced. The contracts that are used as function pointer
+/// contracts are only discovered during instrumentation, which is too late to
+/// add functions to the set of functions to instrument. Functions that only
+/// unused contracts refer to are thus instrumented needlessly, and
+/// `remove_unused_functions` removes them later.
+static void collect_contract_clause_functions(
+  goto_modelt &goto_model,
+  std::set<irep_idt> &dest)
+{
+  std::set<irep_idt> clause_functions;
+  for(const auto &entry : goto_model.symbol_table)
+  {
+    const symbolt &symbol = entry.second;
+    if(
+      symbol.is_property && symbol.type.id() == ID_code &&
+      has_prefix(id2string(symbol.name), "contract::"))
+    {
+      find_referenced_functions(
+        symbol.type, goto_model.symbol_table, clause_functions);
+    }
+  }
+
+  for(const auto &function_id : clause_functions)
+    find_used_functions(function_id, goto_model.goto_functions, dest);
+}
+
 void dfcct::partition_function_symbols(
   std::set<irep_idt> &contract_symbols,
   std::set<irep_idt> &other_symbols)
@@ -242,6 +310,7 @@ void dfcct::partition_function_symbols(
     goto_functionst::entry_point(),
     goto_model.goto_functions,
     called_functions);
+  collect_contract_clause_functions(goto_model, called_functions);
 
   // collect contract and other symbols
   for(auto &entry : goto_model.symbol_table)
@@ -286,6 +355,11 @@ void dfcct::link_model_and_load_dfcc_library()
   // add C prover lib again to fetch any dependencies of the dfcc functions
   link_to_library(
     goto_model, log.get_message_handler(), cprover_c_library_factory);
+
+  // The library functions are numbered from 0 in each function. Number the
+  // whole program once; from here on, each body that DFCC creates or changes
+  // is renumbered when DFCC has finished changing it.
+  goto_model.goto_functions.update();
 }
 
 void dfcct::instrument_harness_function()
@@ -333,12 +407,6 @@ void dfcct::wrap_checked_function()
 
     if(other_symbols.find(wrapper_id) != other_symbols.end())
       other_symbols.erase(wrapper_id);
-
-    // update max contract size
-    const std::size_t assigns_clause_size =
-      contract_handler.get_assigns_clause_size(contract_id);
-    if(assigns_clause_size > max_assigns_clause_size)
-      max_assigns_clause_size = assigns_clause_size;
   }
 }
 
@@ -429,6 +497,22 @@ void dfcct::wrap_discovered_function_pointer_contracts()
   }
 }
 
+void dfcct::check_numbering(const std::string &stage)
+{
+  try
+  {
+    goto_model.goto_functions.validate_numbering(validation_modet::EXCEPTION);
+  }
+  catch(const incorrect_goto_program_exceptiont &exception)
+  {
+    INVARIANT_WITH_DIAGNOSTICS(
+      false,
+      "DFCC keeps valid instruction numbers between its stages",
+      "after stage " + stage,
+      exception.what());
+  }
+}
+
 void dfcct::instrument_other_functions()
 {
   // instrument all other remaining functions
@@ -446,6 +530,9 @@ void dfcct::instrument_other_functions()
       function_id, loop_contract_config, function_pointer_contracts);
   }
 
+  // Before the update() below, which would hide a stale body
+  check_numbering("instrument_other_functions");
+
   goto_model.goto_functions.update();
 }
 
@@ -453,17 +540,27 @@ void dfcct::transform_goto_model()
 {
   check_transform_goto_model_preconditions();
   link_model_and_load_dfcc_library();
+
+  // From here on, check after each stage the numbering invariant
+  // documented in dfcc_instrumentt::instrument_goto_function.
   lift_memory_predicates();
+  check_numbering("lift_memory_predicates");
   instrument_harness_function();
+  check_numbering("instrument_harness_function");
   wrap_checked_function();
+  check_numbering("wrap_checked_function");
   wrap_replaced_functions();
+  check_numbering("wrap_replaced_functions");
   wrap_discovered_function_pointer_contracts();
+  check_numbering("wrap_discovered_function_pointer_contracts");
   instrument_other_functions();
 
-  // take the max of function of loop contracts assigns clauses
-  auto assigns_clause_size = instrument.get_max_assigns_clause_size();
-  if(assigns_clause_size > max_assigns_clause_size)
-    max_assigns_clause_size = assigns_clause_size;
+  // The library functions that loop over a write set run over the targets of
+  // an assigns clause of a contract (checked, or replacing a call) or of a
+  // loop contract.
+  const std::size_t max_assigns_clause_size = std::max(
+    contract_handler.get_max_assigns_clause_size(),
+    instrument.get_max_assigns_clause_size());
 
   log.status() << "Specializing cprover_contracts functions for assigns "
                   "clauses of at most "

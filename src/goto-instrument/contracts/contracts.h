@@ -14,7 +14,6 @@ Date: February 2016
 #ifndef CPROVER_GOTO_INSTRUMENT_CONTRACTS_CONTRACTS_H
 #define CPROVER_GOTO_INSTRUMENT_CONTRACTS_CONTRACTS_H
 
-#include <util/message.h>
 #include <util/namespace.h>
 
 #include <goto-programs/goto_functions.h>
@@ -24,10 +23,11 @@ Date: February 2016
 
 #include "loop_contract_config.h"
 
-#include <map>
 #include <set>
 #include <string>
 #include <unordered_set>
+
+class messaget;
 
 #define FLAG_LOOP_CONTRACTS "apply-loop-contracts"
 #define HELP_LOOP_CONTRACTS                                                    \
@@ -56,8 +56,6 @@ Date: February 2016
 #define HELP_ENFORCE_CONTRACT                                                  \
   " {y--enforce-contract} {ufunction}[/{ucontract}] \t "                       \
   "wrap function with an assertion of contract\n"
-
-class local_may_aliast;
 
 class code_contractst
 {
@@ -126,7 +124,7 @@ public:
   void check_apply_loop_contracts(
     const irep_idt &function_name,
     goto_functionst::goto_functiont &goto_function,
-    const local_may_aliast &local_may_alias,
+    const std::unordered_set<irep_idt> &symbols_before_instrumentation,
     goto_programt::targett loop_head,
     goto_programt::targett loop_end,
     const loopt &loop,

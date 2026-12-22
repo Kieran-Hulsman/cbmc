@@ -17,7 +17,9 @@ jobs:
       - name: Fetch dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3
+          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3 libjemalloc-dev
+      - name: Set up Maven
+        uses: ./.github/actions/setup-maven
       - name: Confirm z3 solver is available and log the version installed
         run: z3 --version
       - name: Install cvc5
@@ -38,7 +40,7 @@ jobs:
           echo "CCACHE_BASEDIR=$PWD" >> $GITHUB_ENV
           echo "CCACHE_DIR=$PWD/.ccache" >> $GITHUB_ENV
       - name: Configure CMake
-        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical"
+        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical" -DCBMC_ALLOCATOR=jemalloc -DCBMC_JEMALLOC_LIB=/usr/lib/$(gcc -print-multiarch)/libjemalloc_pic.a
       - name: Zero ccache stats and limit in size
         run: ccache -z --max-size=500M
       - name: Build using Ninja
@@ -53,6 +55,14 @@ jobs:
           cd build
           ninja package
           deb_package_name="$(ls *.deb)"
+          # jemalloc is linked statically: cbmc uses it, and the package does
+          # not depend on it
+          MALLOC_CONF=stats_print:true ./bin/cbmc --version 2>&1 | grep -q "Begin jemalloc statistics"
+          if dpkg-deb -f "$deb_package_name" Depends | grep -q jemalloc
+          then
+            echo "ERROR: the package depends on jemalloc"
+            exit 1
+          fi
           echo "deb_package=./build/$deb_package_name" >> $GITHUB_OUTPUT
           echo "deb_package_name=ubuntu-24.04-$deb_package_name" >> $GITHUB_OUTPUT
       - name: Rename package for release
@@ -79,7 +89,9 @@ jobs:
       - name: Fetch dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3
+          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3 libjemalloc-dev
+      - name: Set up Maven
+        uses: ./.github/actions/setup-maven
       - name: Confirm z3 solver is available and log the version installed
         run: z3 --version
       - name: Install cvc5
@@ -100,7 +112,7 @@ jobs:
           echo "CCACHE_BASEDIR=$PWD" >> $GITHUB_ENV
           echo "CCACHE_DIR=$PWD/.ccache" >> $GITHUB_ENV
       - name: Configure CMake
-        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical"
+        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical" -DCBMC_ALLOCATOR=jemalloc -DCBMC_JEMALLOC_LIB=/usr/lib/$(gcc -print-multiarch)/libjemalloc_pic.a
       - name: Zero ccache stats and limit in size
         run: ccache -z --max-size=500M
       - name: Build using Ninja
@@ -115,6 +127,14 @@ jobs:
           cd build
           ninja package
           deb_package_name="$(ls *.deb)"
+          # jemalloc is linked statically: cbmc uses it, and the package does
+          # not depend on it
+          MALLOC_CONF=stats_print:true ./bin/cbmc --version 2>&1 | grep -q "Begin jemalloc statistics"
+          if dpkg-deb -f "$deb_package_name" Depends | grep -q jemalloc
+          then
+            echo "ERROR: the package depends on jemalloc"
+            exit 1
+          fi
           echo "deb_package=./build/$deb_package_name" >> $GITHUB_OUTPUT
           echo "deb_package_name=ubuntu-24.04-arm64-$deb_package_name" >> $GITHUB_OUTPUT
       - name: Rename package for release
@@ -141,7 +161,9 @@ jobs:
       - name: Fetch dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3
+          sudo apt-get install --no-install-recommends -y g++ gdb flex bison cmake ninja-build maven jq libxml2-utils dpkg-dev ccache z3 libjemalloc-dev
+      - name: Set up Maven
+        uses: ./.github/actions/setup-maven
       - name: Confirm z3 solver is available and log the version installed
         run: z3 --version
       - name: Install cvc5
@@ -162,7 +184,7 @@ jobs:
           echo "CCACHE_BASEDIR=$PWD" >> $GITHUB_ENV
           echo "CCACHE_DIR=$PWD/.ccache" >> $GITHUB_ENV
       - name: Configure CMake
-        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical"
+        run: cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ -Dsat_impl="minisat2;cadical" -DCBMC_ALLOCATOR=jemalloc -DCBMC_JEMALLOC_LIB=/usr/lib/$(gcc -print-multiarch)/libjemalloc_pic.a
       - name: Zero ccache stats and limit in size
         run: ccache -z --max-size=500M
       - name: Build using Ninja
@@ -177,6 +199,14 @@ jobs:
           cd build
           ninja package
           deb_package_name="$(ls *.deb)"
+          # jemalloc is linked statically: cbmc uses it, and the package does
+          # not depend on it
+          MALLOC_CONF=stats_print:true ./bin/cbmc --version 2>&1 | grep -q "Begin jemalloc statistics"
+          if dpkg-deb -f "$deb_package_name" Depends | grep -q jemalloc
+          then
+            echo "ERROR: the package depends on jemalloc"
+            exit 1
+          fi
           echo "deb_package=./build/$deb_package_name" >> $GITHUB_OUTPUT
           echo "deb_package_name=ubuntu-22.04-$deb_package_name" >> $GITHUB_OUTPUT
       - name: Rename package for release
@@ -243,6 +273,8 @@ jobs:
           Require-Tool win_bison
           nuget install clcache -OutputDirectory "c:\tools" -ExcludeVersion -Version 4.1.0
           echo "c:\tools\clcache\clcache-4.1.0" >> $env:GITHUB_PATH
+      - name: Set up Maven
+        uses: ./.github/actions/setup-maven
       - name: Setup code sign environment
         run: |
           dotnet tool install --global AzureSignTool --version 5.0.0

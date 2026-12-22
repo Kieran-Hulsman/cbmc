@@ -13,7 +13,6 @@ Date: September 2021
 #include <util/c_types.h>
 #include <util/fresh_symbol.h>
 #include <util/graph.h>
-#include <util/mathematical_expr.h>
 #include <util/message.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
@@ -372,7 +371,11 @@ void widen_assigns(assignst &assigns, const namespacet &ns)
       // index or offset is non-constant.
       if(!is_constant(address_of_expr))
       {
-        result.emplace(pointer_object(address_of_expr));
+        // The instrumentation of the write set relies on the source location
+        // of its targets.
+        exprt widened = pointer_object(address_of_expr);
+        widened.add_source_location() = e.source_location();
+        result.emplace(std::move(widened));
       }
       else
         result.emplace(e);

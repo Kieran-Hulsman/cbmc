@@ -10,27 +10,25 @@ Author: Remi Delmas, delmarsd@amazon.com
 
 #include "dfcc_instrument.h"
 
-#include <util/format_expr.h>
-#include <util/fresh_symbol.h>
+#include <util/arith_tools.h>
+#include <util/c_types.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_predicates.h>
 #include <util/prefix.h>
-#include <util/suffix.h>
 
 #include <goto-programs/goto_model.h>
 #include <goto-programs/remove_skip.h>
 #include <goto-programs/unwindset.h>
 
-#include <ansi-c/c_expr.h>
 #include <ansi-c/c_object_factory_parameters.h>
+#include <goto-instrument/contracts/loop_contract_config.h>
 #include <goto-instrument/contracts/utils.h>
 #include <goto-instrument/generate_function_bodies.h>
 #include <goto-instrument/unwind.h>
 #include <langapi/language_util.h>
 
 #include "dfcc_cfg_info.h"
-#include "dfcc_contract_clauses_codegen.h"
 #include "dfcc_instrument_loop.h"
 #include "dfcc_is_cprover_symbol.h"
 #include "dfcc_is_freeable.h"
@@ -39,7 +37,6 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include "dfcc_obeys_contract.h"
 #include "dfcc_pointer_equals.h"
 #include "dfcc_pointer_in_range.h"
-#include "dfcc_spec_functions.h"
 #include "dfcc_utils.h"
 
 #include <memory>
@@ -261,7 +258,7 @@ void dfcc_instrumentt::instrument_harness_function(
     goto_model.symbol_table,
     library.dfcc_type[dfcc_typet::WRITE_SET_PTR],
     function_id,
-    "__write_set_to_check",
+    dfcc_utilst::write_set_to_check_base_name,
     function_symbol.location);
 
   std::set<symbol_exprt> local_statics = get_local_statics(function_id);
@@ -293,7 +290,7 @@ void dfcc_instrumentt::instrument_harness_function(
     goto_programt::make_assignment(
       write_set, null_expr, first_instr->source_location()));
 
-  goto_model.goto_functions.update();
+  goto_model.goto_functions.update(body);
 }
 
 std::set<symbol_exprt>
@@ -333,7 +330,7 @@ void dfcc_instrumentt::instrument_function(
   const auto &write_set = dfcc_utilst::add_parameter(
                             goto_model,
                             function_id,
-                            "__write_set_to_check",
+                            dfcc_utilst::write_set_to_check_base_name,
                             library.dfcc_type[dfcc_typet::WRITE_SET_PTR])
                             .symbol_expr();
 
@@ -371,7 +368,7 @@ void dfcc_instrumentt::instrument_wrapped_function(
   const auto &write_set = dfcc_utilst::add_parameter(
                             goto_model,
                             wrapped_function_id,
-                            "__write_set_to_check",
+                            dfcc_utilst::write_set_to_check_base_name,
                             library.dfcc_type[dfcc_typet::WRITE_SET_PTR])
                             .symbol_expr();
 
@@ -423,7 +420,7 @@ void dfcc_instrumentt::instrument_goto_program(
   goto_program.clear();
   goto_program.copy_from(goto_function.body);
   remove_skip(goto_program);
-  goto_model.goto_functions.update();
+  goto_model.goto_functions.update(goto_program);
 }
 
 void dfcc_instrumentt::instrument_goto_function(
@@ -443,6 +440,7 @@ void dfcc_instrumentt::instrument_goto_function(
       options, object_factory_params, goto_model.symbol_table, message_handler);
     generate_function_bodies->generate_function_body(
       goto_function, goto_model.symbol_table, function_id);
+    goto_model.goto_functions.update(goto_function.body);
     return;
   }
 
@@ -468,8 +466,13 @@ void dfcc_instrumentt::instrument_goto_function(
     cfg_info,
     function_pointer_contracts);
 
-  // recalculate numbers, etc.
-  goto_model.goto_functions.update();
+  // Recalculate the numbers of this function only. Renumbering the whole
+  // program after each function costs time quadratic in the number of
+  // functions. Each body that DFCC creates or changes is renumbered when
+  // DFCC has finished changing it, so the other bodies keep valid numbers.
+  // dfcct::transform_goto_model renumbers the whole program after loading
+  // the DFCC library and at the end.
+  goto_model.goto_functions.update(body);
 
   if(loop_contract_config.apply_loop_contracts)
   {
@@ -514,8 +517,8 @@ void dfcc_instrumentt::instrument_goto_function(
 
   remove_skip(body);
 
-  // recalculate numbers, etc.
-  goto_model.goto_functions.update();
+  // recalculate numbers, etc. (this function only)
+  goto_model.goto_functions.update(body);
 }
 
 void dfcc_instrumentt::instrument_instructions(
@@ -789,6 +792,15 @@ void dfcc_instrumentt::instrument_assign(
   }
 }
 
+/// Adds \p write_set as the first argument of a call to an instrumented
+/// function, which binds it to the write set parameter, see
+/// \ref dfcc_utilst::add_parameter.
+static void
+add_write_set_argument(const exprt &write_set, exprt::operandst &arguments)
+{
+  arguments.insert(arguments.begin(), write_set);
+}
+
 void dfcc_instrumentt::instrument_fptr_call_instruction_dynamic_lookup(
   const exprt &write_set,
   goto_programt::targett &target,
@@ -823,7 +835,7 @@ void dfcc_instrumentt::instrument_fptr_call_instruction_dynamic_lookup(
     payload.add(goto_programt::make_incomplete_goto(cond, target_location));
   code_function_callt call_inst(
     target->call_lhs(), target->call_function(), target->call_arguments());
-  call_inst.arguments().push_back(write_set);
+  add_write_set_argument(write_set, call_inst.arguments());
   payload.add(goto_programt::make_function_call(call_inst, target_location));
   auto goto_end_inst = payload.add(
     goto_programt::make_incomplete_goto(true_exprt(), target_location));
@@ -853,7 +865,7 @@ void dfcc_instrumentt::instrument_call_instruction(
            to_symbol_expr(target->call_function()).identifier()))
       {
         // pass write set argument only if function is known to be instrumented
-        target->call_arguments().push_back(write_set);
+        add_write_set_argument(write_set, target->call_arguments());
       }
     }
     else
